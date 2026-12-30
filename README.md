@@ -109,7 +109,7 @@ After the user completes login, re-run `worker_manage({ action: "health" })` to 
 
 ## Architecture & Extending Harnesses
 
-- **Runtime:** Node 24 native erasable TypeScript (`erasableSyntaxOnly: true`), `effect@4.2.2` (`effect/ai` `McpServer.layerHttp`, `effect/http` `HttpRouter`), and `@effect/sql-sqlite-node` (`/data/agent-plane.sqlite` in WAL mode).
+- **Runtime:** Node 24 native erasable TypeScript (`erasableSyntaxOnly: true`), `effect@4.2.2` (`effect/ai` `McpServer.layerHttp`, `effect/http` `HttpRouter`), and Drizzle ORM over `@effect/sql-sqlite-node` (`/data/agent-plane.sqlite` in WAL mode).
 - **Volumes:**
   - `workspaces` (`/workspaces`) — Git repositories and `/workspaces/.worktrees/<repo>/<slice>` worktrees.
   - `agent-plane-home` (`/home/dev`) — Harness OAuth tokens (`~/.claude`, `~/.local/share/opencode`), `gh` credentials, and caches.
@@ -124,4 +124,5 @@ Inside the container (via `sandbox_exec` or `docker exec agent-plane ...`):
 ```bash
 pnpm run typecheck   # tsc --noEmit (strict + erasableSyntaxOnly)
 pnpm test            # node --test test/*.test.ts
+pnpm run db:generate # write a new migration to drizzle/ after editing src/db/schema.ts
 ```

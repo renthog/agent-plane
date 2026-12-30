@@ -64,6 +64,7 @@ COPY --chown=${DEV_UID}:${DEV_GID} package.json tsconfig.json ./
 USER ${DEV_UID}:${DEV_GID}
 RUN pnpm install
 
+COPY --chown=${DEV_UID}:${DEV_GID} drizzle ./drizzle
 COPY --chown=${DEV_UID}:${DEV_GID} src ./src
 COPY --chown=${DEV_UID}:${DEV_GID} test ./test
 RUN pnpm run typecheck

@@ -117,15 +117,6 @@ const errorJson = (error: string): JsonObject => ({ status: "error", error });
 const toError = (cause: unknown): Error =>
   cause instanceof Error ? cause : new Error(String(cause));
 
-const parseExtraArgs = (json: string): ReadonlyArray<string> => {
-  try {
-    const parsed: unknown = JSON.parse(json);
-    return Array.isArray(parsed) ? parsed.filter((a): a is string => typeof a === "string") : [];
-  } catch {
-    return [];
-  }
-};
-
 const killProcessGroup = (child: ChildProcess | null): void => {
   const pid = child?.pid;
   if (!pid) return;
@@ -155,18 +146,17 @@ const toJobRow = (job: LiveJob): JobRow => ({
   role: job.role,
   cwd: job.cwd,
   model: job.model,
-  extra_args_json: JSON.stringify(job.extraArgs),
+  extra_args_json: job.extraArgs,
   status: job.status,
   prompt: job.prompt,
   result_text: job.resultText,
-  structured_output_json:
-    job.structuredOutput !== null ? JSON.stringify(job.structuredOutput) : null,
+  structured_output_json: job.structuredOutput,
   error_detail: job.errorDetail,
   num_turns: job.numTurns,
   tool_calls: job.toolCalls,
   subagent_tool_calls: job.subagentToolCalls,
-  stats_json: job.stats ? JSON.stringify(job.stats) : null,
-  files_touched_json: JSON.stringify(Array.from(job.filesTouched)),
+  stats_json: job.stats,
+  files_touched_json: Array.from(job.filesTouched),
   started_at_ms: job.startedAtMs,
   finished_at_ms: job.finishedAtMs,
 });
@@ -178,7 +168,7 @@ const toSessionRow = (job: LiveJob): SessionRow => ({
   role: job.role,
   cwd: job.cwd,
   model: job.model,
-  extra_args_json: JSON.stringify(job.extraArgs),
+  extra_args_json: job.extraArgs,
   last_job_id: job.jobId,
   last_status: job.status,
   updated_at_ms: Date.now(),
@@ -195,7 +185,7 @@ const serializeEvents = (events: ReadonlyArray<JobEventRow>): ReadonlyArray<Json
 
 /** Fields shared by live and persisted jobs. */
 const serializeJobRow = (row: JobRow): Record<string, JsonValue> => {
-  const files = JSON.parse(row.files_touched_json) as ReadonlyArray<string>;
+  const files = row.files_touched_json;
   const out: Record<string, JsonValue> = {
     status: row.status,
     job_id: row.job_id,
@@ -206,7 +196,7 @@ const serializeJobRow = (row: JobRow): Record<string, JsonValue> => {
     container_cwd: row.cwd,
     host_view_cwd: toHostViewPath(row.cwd),
     model: row.model,
-    extra_args: parseExtraArgs(row.extra_args_json),
+    extra_args: row.extra_args_json,
     elapsed_ms: (row.finished_at_ms ?? Date.now()) - row.started_at_ms,
     num_turns: row.num_turns,
     tool_calls: row.tool_calls,
@@ -214,12 +204,10 @@ const serializeJobRow = (row: JobRow): Record<string, JsonValue> => {
     files_touched: files,
     host_files_touched: files.map(toHostViewPath).filter((f): f is string => f !== null),
   };
-  if (row.stats_json) out.stats = JSON.parse(row.stats_json) as JsonValue;
+  if (row.stats_json !== null) out.stats = row.stats_json;
   if (row.status === "completed") {
     out.result = row.result_text ?? "";
-    if (row.structured_output_json) {
-      out.structured_output = JSON.parse(row.structured_output_json) as JsonValue;
-    }
+    if (row.structured_output_json !== null) out.structured_output = row.structured_output_json;
   } else if (row.error_detail !== null) {
     out.error = row.error_detail;
   }
@@ -250,7 +238,7 @@ const serializeSession = (row: SessionRow): JsonObject => ({
   container_cwd: row.cwd,
   host_view_cwd: toHostViewPath(row.cwd),
   model: row.model,
-  extra_args: parseExtraArgs(row.extra_args_json),
+  extra_args: row.extra_args_json,
   last_job_id: row.last_job_id,
   last_status: row.last_status,
   updated_at_ms: row.updated_at_ms,
@@ -687,7 +675,7 @@ const makeWorkerSupervisor = Effect.gen(function* () {
           cwd: input.cwd ?? session.cwd,
           role: session.role,
           model: input.model ?? session.model,
-          extraArgs: input.extra_args ?? parseExtraArgs(session.extra_args_json),
+          extraArgs: input.extra_args ?? session.extra_args_json,
           resumeExternalSessionId: session.external_session_id,
           fork: input.fork,
         });

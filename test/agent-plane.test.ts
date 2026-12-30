@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
@@ -53,7 +54,7 @@ const makeJob = (overrides: Partial<JobRow> = {}): JobRow => ({
   role: "worker",
   cwd: "/workspaces/demo",
   model: null,
-  extra_args_json: "[]",
+  extra_args_json: [],
   status: "running",
   prompt: "do the thing",
   result_text: null,
@@ -63,7 +64,7 @@ const makeJob = (overrides: Partial<JobRow> = {}): JobRow => ({
   tool_calls: 0,
   subagent_tool_calls: 0,
   stats_json: null,
-  files_touched_json: "[]",
+  files_touched_json: [],
   started_at_ms: 1_000,
   finished_at_ms: null,
   ...overrides,
@@ -76,7 +77,7 @@ const makeSession = (overrides: Partial<SessionRow> = {}): SessionRow => ({
   role: "worker",
   cwd: "/workspaces/demo",
   model: "opus",
-  extra_args_json: "[]",
+  extra_args_json: [],
   last_job_id: "job_1",
   last_status: "running",
   updated_at_ms: 1_000,
@@ -102,6 +103,77 @@ describe("paths", () => {
   });
 });
 
+const MIGRATIONS_DIR = new URL("../drizzle", import.meta.url);
+
+/** Schema exactly as the releases before Drizzle created it. */
+const LEGACY_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS worker_sessions (
+    session_id TEXT PRIMARY KEY,
+    harness TEXT NOT NULL,
+    external_session_id TEXT,
+    role TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    model TEXT,
+    extra_args_json TEXT NOT NULL DEFAULT '[]',
+    last_job_id TEXT,
+    last_status TEXT,
+    updated_at_ms INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS worker_jobs (
+    job_id TEXT PRIMARY KEY,
+    session_id TEXT,
+    harness TEXT NOT NULL,
+    external_session_id TEXT,
+    role TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    model TEXT,
+    extra_args_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    result_text TEXT,
+    structured_output_json TEXT,
+    error_detail TEXT,
+    num_turns INTEGER,
+    tool_calls INTEGER NOT NULL DEFAULT 0,
+    subagent_tool_calls INTEGER NOT NULL DEFAULT 0,
+    stats_json TEXT,
+    files_touched_json TEXT NOT NULL DEFAULT '[]',
+    started_at_ms INTEGER NOT NULL,
+    finished_at_ms INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS worker_job_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL,
+    at_ms INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    actor TEXT,
+    tool TEXT,
+    summary TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_worker_sessions_external
+  ON worker_sessions (harness, external_session_id);
+  CREATE INDEX IF NOT EXISTS idx_worker_job_events_job_id
+  ON worker_job_events (job_id, id);
+`;
+
+const readSchema = (file: string) => {
+  const raw = new DatabaseSync(file, { readOnly: true });
+  try {
+    const names = (type: string) =>
+      raw
+        .prepare("SELECT name FROM sqlite_master WHERE type = ? AND name LIKE '%worker_%' ORDER BY name")
+        .all(type)
+        .map((row) => row.name);
+    return {
+      tables: names("table"),
+      indexes: names("index").filter((name) => String(name).startsWith("idx_")),
+      migrations: raw.prepare("SELECT name, hash FROM __drizzle_migrations").all().map((row) => ({ ...row })),
+    };
+  } finally {
+    raw.close();
+  }
+};
+
 describe("AgentDb", () => {
   it("persists jobs, events, and sessions", async (t) => {
     const layer = makeAgentDbLayer(path.join(makeTempDir(t), "nested", "test.sqlite"));
@@ -110,19 +182,21 @@ describe("AgentDb", () => {
       Effect.gen(function* () {
         const db = yield* AgentDb;
 
-        const job = makeJob();
+        const job = makeJob({ extra_args_json: ["--effort", "high"] });
         yield* db.insertJob(job);
         assert.deepEqual({ ...(yield* db.getJob(job.job_id)) }, job);
 
         const finished = makeJob({
+          extra_args_json: job.extra_args_json,
           session_id: "ses_00000001",
           external_session_id: "native-1",
-          stats_json: '{"spawned":1}',
+          structured_output_json: { ok: true, items: [1, "two", null] },
+          stats_json: { spawned: 1 },
           status: "completed",
           result_text: "done",
           num_turns: 3,
           tool_calls: 7,
-          files_touched_json: '["/workspaces/demo/a.ts"]',
+          files_touched_json: ["/workspaces/demo/a.ts"],
           finished_at_ms: 2_000,
         });
         yield* db.updateJob(finished);
@@ -213,6 +287,96 @@ describe("AgentDb", () => {
         assert.equal((yield* db.getSession("ses_00000001"))?.last_status, "interrupted");
       }).pipe(Effect.provide(makeAgentDbLayer(file)))
     );
+  });
+
+  it("applies the Drizzle migrations once to a new database", async (t) => {
+    const file = path.join(makeTempDir(t), "test.sqlite");
+    const open = () =>
+      Effect.runPromise(Effect.asVoid(AgentDb).pipe(Effect.provide(makeAgentDbLayer(file))));
+    await open();
+    const first = readSchema(file);
+    assert.deepEqual(first.tables, ["worker_job_events", "worker_jobs", "worker_sessions"]);
+    assert.deepEqual(first.indexes, ["idx_worker_job_events_job_id", "idx_worker_sessions_external"]);
+    assert.equal(first.migrations.length, fs.readdirSync(MIGRATIONS_DIR).length);
+
+    await open();
+    assert.deepEqual(readSchema(file), first);
+  });
+
+  it("stores absent JSON as SQL NULL and keeps falsy JSON values", async (t) => {
+    const file = path.join(makeTempDir(t), "test.sqlite");
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* AgentDb;
+        yield* db.insertJob(makeJob());
+        yield* db.updateJob(makeJob());
+        yield* db.insertJob(makeJob({ job_id: "job_2", structured_output_json: false }));
+        assert.equal((yield* db.getJob("job_1"))?.structured_output_json, null);
+        assert.equal((yield* db.getJob("job_2"))?.structured_output_json, false);
+      }).pipe(Effect.provide(makeAgentDbLayer(file)))
+    );
+    const raw = new DatabaseSync(file);
+    t.after(() => raw.close());
+    const row = raw
+      .prepare("SELECT structured_output_json AS output, stats_json AS stats FROM worker_jobs WHERE job_id = ?")
+      .get("job_1");
+    assert.deepEqual({ ...row }, { output: null, stats: null });
+  });
+
+  it("upgrades a database created before Drizzle without losing rows", async (t) => {
+    const file = path.join(makeTempDir(t), "legacy.sqlite");
+    const legacy = new DatabaseSync(file);
+    legacy.exec(LEGACY_SCHEMA);
+    legacy.exec(`
+      INSERT INTO worker_sessions VALUES
+        ('ses_00000001', 'claude', 'native-1', 'worker', '/workspaces/demo', 'opus',
+         '["--effort","high"]', 'job_1', 'completed', 1000);
+      INSERT INTO worker_jobs VALUES
+        ('job_1', 'ses_00000001', 'claude', 'native-1', 'worker', '/workspaces/demo', 'opus',
+         '["--effort","high"]', 'completed', 'do the thing', 'done', '{"ok":true}', NULL, 3, 7, 1,
+         '{"spawned":1}', '["/workspaces/demo/a.ts"]', 1000, 2000);
+      INSERT INTO worker_job_events (job_id, at_ms, kind, actor, tool, summary) VALUES
+        ('job_1', 5, 'tool_use', 'lead', 'Bash', 'ls');
+    `);
+    legacy.close();
+
+    const event: JobEventRow = { at_ms: 6, kind: "step", actor: null, tool: null, summary: null };
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* AgentDb;
+        const job = yield* db.getJob("job_1");
+        assert.deepEqual(
+          job,
+          makeJob({
+            session_id: "ses_00000001",
+            external_session_id: "native-1",
+            model: "opus",
+            extra_args_json: ["--effort", "high"],
+            status: "completed",
+            result_text: "done",
+            structured_output_json: { ok: true },
+            num_turns: 3,
+            tool_calls: 7,
+            subagent_tool_calls: 1,
+            stats_json: { spawned: 1 },
+            files_touched_json: ["/workspaces/demo/a.ts"],
+            finished_at_ms: 2_000,
+          })
+        );
+        assert.deepEqual(
+          yield* db.getSession("ses_00000001"),
+          makeSession({ extra_args_json: ["--effort", "high"], last_status: "completed" })
+        );
+
+        yield* db.insertJob(makeJob({ job_id: "job_2", started_at_ms: 3_000 }));
+        yield* db.upsertSession(makeSession({ last_job_id: "job_2", updated_at_ms: 3_000 }));
+        yield* db.appendJobEvent("job_1", event);
+        assert.deepEqual((yield* db.listJobs()).map((j) => j.job_id), ["job_2", "job_1"]);
+        assert.equal((yield* db.getSession("ses_00000001"))?.last_job_id, "job_2");
+        assert.deepEqual((yield* db.getJobEvents("job_1")).map((e) => e.at_ms), [5, 6]);
+      }).pipe(Effect.provide(makeAgentDbLayer(file)))
+    );
+    assert.equal(readSchema(file).migrations.length, fs.readdirSync(MIGRATIONS_DIR).length);
   });
 });
 

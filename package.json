@@ -6,15 +6,18 @@
   "scripts": {
     "start": "node src/main.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts",
+    "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
     "@effect/platform-node": "4.2.2",
     "@effect/sql-sqlite-node": "4.2.2",
+    "drizzle-orm": "1.0.0-rc.6",
     "effect": "4.2.2"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "drizzle-kit": "1.0.0-rc.6",
     "typescript": "^5.9.0"
   }
 }
