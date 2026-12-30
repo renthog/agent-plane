@@ -59,10 +59,10 @@ RUN userdel -r node 2>/dev/null || true \
 ENV PATH="/home/dev/.local/share/pnpm:/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin"
 
 WORKDIR /app
-COPY --chown=${DEV_UID}:${DEV_GID} package.json tsconfig.json ./
+COPY --chown=${DEV_UID}:${DEV_GID} package.json pnpm-lock.yaml tsconfig.json drizzle.config.ts ./
 
 USER ${DEV_UID}:${DEV_GID}
-RUN pnpm install
+RUN pnpm install --frozen-lockfile
 
 COPY --chown=${DEV_UID}:${DEV_GID} drizzle ./drizzle
 COPY --chown=${DEV_UID}:${DEV_GID} src ./src
