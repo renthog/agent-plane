@@ -1,0 +1,47 @@
+name: agent-plane
+
+services:
+  agent-plane:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        DEV_UID: "${HOST_UID:-501}"
+        DEV_GID: "${HOST_GID:-20}"
+    image: agent-plane:local
+    container_name: agent-plane
+    hostname: agent-plane
+    user: "${HOST_UID:-501}:${HOST_GID:-20}"
+    init: true
+    restart: unless-stopped
+    environment:
+      PORT: "3100"
+      DATA_DIR: "/data"
+      WORKSPACES_DIR: "/workspaces"
+      HOST_HOME: "${HOME}"
+      HOST_WORKSPACES_VIEW: "${HOST_WORKSPACES_VIEW:-}"
+      HOME: "/home/dev"
+      PNPM_HOME: "/home/dev/.local/share/pnpm"
+    ports:
+      - "127.0.0.1:${AGENT_PLANE_PORT:-3100}:3100"
+    labels:
+      dev.orbstack.domains: "agent-plane.orb.local"
+      dev.orbstack.http-port: "3100"
+    volumes:
+      - workspaces:/workspaces
+      - agent_plane_home:/home/dev
+      - agent_plane_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3100/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  workspaces:
+    name: workspaces
+  agent_plane_home:
+    name: agent-plane-home
+  agent_plane_data:
+    name: agent-plane-data
